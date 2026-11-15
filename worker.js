@@ -51,6 +51,20 @@ export default {
       }
 
       const update = await request.json();
+      const updateId = update.update_id;
+
+if (Number.isInteger(updateId)) {
+  const processedUpdateKey = `telegram:update:${updateId}`;
+  const alreadyProcessed = await env.CHAT_MEMORY.get(processedUpdateKey);
+
+  if (alreadyProcessed) {
+    return new Response("ok");
+  }
+
+  await env.CHAT_MEMORY.put(processedUpdateKey, "1", {
+    expirationTtl: 86400,
+  });
+}
       const message = update.message;
       const chatId = message?.chat?.id;
       const userId = message?.from?.id;
