@@ -924,7 +924,12 @@ if (cancelMatch) {
             minute: "2-digit",
             hour12: false,
           });
-const repeatText = reminder.repeat === "weekly" ? " (еженедельно)" : "";
+const repeatText =
+  reminder.repeat === "weekly"
+    ? " (еженедельно)"
+    : reminder.repeat === "interval"
+      ? ` (каждые ${reminder.intervalDays} дн.)`
+      : "";
           return `${index + 1}. ${date}${repeatText}\n${reminder.text}`;
         })
         .join("\n\n")}`
@@ -1267,7 +1272,108 @@ if (savedDays.length === 0) {
 
       return new Response("ok");
     }
+if (
+  parsedReminder.intent === "reminder" &&
+  parsedReminder.repeat === "interval"
+) {
+  const intervalDays = Number(parsedReminder.intervalDays);
 
+  const dateMatch =
+    parsedReminder.date?.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+
+  const timeMatch =
+    parsedReminder.time?.match(/^(\d{2}):(\d{2})$/);
+
+  if (
+    !dateMatch ||
+    !timeMatch ||
+    !parsedReminder.text ||
+    !Number.isInteger(intervalDays) ||
+    intervalDays < 1
+  ) {
+    await sendTelegram(
+      telegramApi,
+      chatId,
+      "Уточни дату, время и количество дней между напоминаниями."
+    );
+
+    return new Response("ok");
+  }
+
+  const year = Number(dateMatch[1]);
+  const month = Number(dateMatch[2]);
+  const day = Number(dateMatch[3]);
+  const hour = Number(timeMatch[1]);
+  const minute = Number(timeMatch[2]);
+
+  if (hour > 23 || minute > 59) {
+    await sendTelegram(
+      telegramApi,
+      chatId,
+      "Укажи правильное время напоминания."
+    );
+
+    return new Response("ok");
+  }
+
+  const dueAt =
+    Date.UTC(year, month - 1, day, hour, minute) -
+    3 * 60 * 60 * 1000;
+
+  if (dueAt <= Date.now()) {
+    await sendTelegram(
+      telegramApi,
+      chatId,
+      "Дата первого напоминания уже прошла. Укажи будущую дату."
+    );
+
+    return new Response("ok");
+  }
+
+  const duplicateExists = await hasDuplicateReminder(
+    env,
+    userId,
+    dueAt,
+    parsedReminder.text,
+    "interval"
+  );
+
+  if (duplicateExists) {
+    await sendTelegram(
+      telegramApi,
+      chatId,
+      "Такое напоминание уже существует ✅"
+    );
+
+    return new Response("ok");
+  }
+
+  const reminderKey = await createReminderKey(
+    userId,
+    dueAt,
+    parsedReminder.text,
+    "interval"
+  );
+
+  await env.CHAT_MEMORY.put(
+    reminderKey,
+    JSON.stringify({
+      chatId,
+      dueAt,
+      text: parsedReminder.text,
+      repeat: "interval",
+      intervalDays,
+    })
+  );
+
+  await sendTelegram(
+    telegramApi,
+    chatId,
+    `Напоминание сохранено ✅\n${parsedReminder.date} в ${parsedReminder.time} по Москве\n${parsedReminder.text}\nПовторять каждые ${intervalDays} дней.`
+  );
+
+  return new Response("ok");
+}
     if (
       parsedReminder.intent === "reminder" &&
       parsedReminder.repeat === "none"
@@ -1628,18 +1734,27 @@ async function processDueReminders(env, telegramApi) {
         `🔔 Напоминание\n${reminder.text}`
       );
         if (response.ok) {
-  if (reminder.repeat === "weekly") {
-    const weekMs = 7 * 24 * 60 * 60 * 1000;
+ if (
+  reminder.repeat === "weekly" ||
+  reminder.repeat === "interval"
+) {
+  const repeatDays =
+    reminder.repeat === "weekly"
+      ? 7
+      : Number(reminder.intervalDays);
 
-    do {
-      reminder.dueAt += weekMs;
-    } while (reminder.dueAt <= Date.now());
+  const repeatMs =
+    repeatDays * 24 * 60 * 60 * 1000;
 
-    await env.CHAT_MEMORY.put(
-      key.name,
-      JSON.stringify(reminder)
-    );
-  } else {
+  do {
+    reminder.dueAt += repeatMs;
+  } while (reminder.dueAt <= Date.now());
+
+  await env.CHAT_MEMORY.put(
+    key.name,
+    JSON.stringify(reminder)
+  );
+} else {
     await env.CHAT_MEMORY.delete(key.name);
   }
 }
@@ -1877,6 +1992,9 @@ async function parseReminderWithAI(openaiKey, userText) {
           `Текущее московское время: ${moscowNow}. ` +
           `Воскресенье — 0, понедельник — 1, вторник — 2, ` +
           `среда — 3, четверг — 4, пятница — 5, суббота — 6. ` +
+          `Если сказано "каждые N дней", установи repeat="interval", intervalDays=N. ` +
+`Для еженедельного повтора установи repeat="weekly", иначе repeat="none". ` +
+`Если repeat не "interval", установи intervalDays=0. ` +
           `Для неоднозначной фразы выбери intent clarify и задай короткий вопрос. ` +
           `Не придумывай отсутствующие дату или время.`,
         input: userText,
@@ -1893,14 +2011,18 @@ async function parseReminderWithAI(openaiKey, userText) {
                   type: "string",
                   enum: ["reminder", "clarify", "not_reminder"],
                 },
-                repeat: {
-                  type: "string",
-                  enum: ["none", "weekly"],
-                },
+              repeat: {
+  type: "string",
+  enum: ["none", "weekly", "interval"],
+},
+intervalDays: {
+  type: "integer",
+  minimum: 0,
+  description: "Количество дней для interval, иначе 0",
+},
                 date: {
                   type: "string",
-                  description:
-                    "Дата YYYY-MM-DD для разового напоминания или пустая строка",
+                  description: "Дата YYYY-MM-DD первого срабатывания для none или interval, для weekly пустая строка",
                 },
                 time: {
                   type: "string",
@@ -1926,6 +2048,7 @@ async function parseReminderWithAI(openaiKey, userText) {
               required: [
                 "intent",
                 "repeat",
+                "intervalDays",
                 "date",
                 "time",
                 "weekdays",
