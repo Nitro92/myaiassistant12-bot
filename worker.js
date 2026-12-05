@@ -652,7 +652,7 @@ if (userText?.startsWith("/forget ")) {
   return new Response("ok");
 }
   const cancelMatch = userText?.match(
-  /^\/cancel(?:\s+(.+))?$|^(?:отмени|удали)\s+(?:напоминание|пункт)?\s*(?:номер|№)?\s*(.+)$/i
+  /^\/(?:cancel|delete)(?:\s+(.+))?$|^(?:отмени|удали)\s+(?:напоминание|пункт)?\s*(?:номер|№)?\s*(.+)$/i
 );
 
 if (cancelMatch) {
@@ -716,7 +716,7 @@ if (cancelMatch) {
     await sendTelegram(
       telegramApi,
       chatId,
-      "Укажите номер напоминания из команды /reminders.\nНапример: /cancel 1"
+      "Укажите номер напоминания из команды /reminders.\nНапример: /cancel 1 или /delete 1"
     );
 
     return new Response("ok");
