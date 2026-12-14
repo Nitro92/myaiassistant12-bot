@@ -1,3 +1,5 @@
+const REMINDER_INDEX_KEY = "system:reminder-index:v1";
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -265,14 +267,15 @@ if (Number.isInteger(updateId)) {
           "none"
         );
 
-        await env.CHAT_MEMORY.put(
+        await saveReminderRecord(
+          env,
           snoozedReminderKey,
-          JSON.stringify({
+          {
             chatId: callbackChatId,
             dueAt: snoozedUntil,
             text: action.text,
             repeat: "none",
-          })
+          }
         );
 
         const snoozedTime = new Intl.DateTimeFormat(
@@ -961,20 +964,10 @@ if (cancelMatch) {
     ? Number(digits)
     : numberWords[cancelValue];
 
-  const reminderList = await env.CHAT_MEMORY.list({
-    prefix: `reminder:${userId}:`,
-  });
-
-  const reminders = (
-    await Promise.all(
-      reminderList.keys.map(async ({ name }) => {
-        const reminder = await env.CHAT_MEMORY.get(name, "json");
-        return reminder ? { key: name, ...reminder } : null;
-      })
-    )
-  )
-    .filter((reminder) => reminder && reminder.dueAt > Date.now())
-    .sort((a, b) => a.dueAt - b.dueAt);
+  const reminders = await listUserReminders(
+    env,
+    userId
+  );
 
   const reminderIndex = reminderNumber - 1;
 
@@ -994,7 +987,7 @@ if (cancelMatch) {
 
   const reminder = reminders[reminderIndex];
 
-  await env.CHAT_MEMORY.delete(reminder.key);
+  await deleteReminderRecord(env, reminder.key);
 
   const date = new Date(reminder.dueAt).toLocaleString("ru-RU", {
     timeZone: "Europe/Moscow",
@@ -1058,20 +1051,10 @@ if (cancelMatch) {
     return new Response("ok");
   }
 
-  const reminderList = await env.CHAT_MEMORY.list({
-    prefix: `reminder:${userId}:`,
-  });
-
-  const reminders = (
-    await Promise.all(
-      reminderList.keys.map(async ({ name }) => {
-        const reminder = await env.CHAT_MEMORY.get(name, "json");
-        return reminder ? { key: name, ...reminder } : null;
-      })
-    )
-  )
-    .filter((reminder) => reminder && reminder.dueAt > Date.now())
-    .sort((a, b) => a.dueAt - b.dueAt);
+  const reminders = await listUserReminders(
+    env,
+    userId
+  );
 
   const reminderIndex = reminderNumber - 1;
 
@@ -1123,18 +1106,22 @@ if (cancelMatch) {
   }
 
   try {
-    await env.CHAT_MEMORY.put(
+    await saveReminderRecord(
+      env,
       newReminderKey,
-      JSON.stringify({
+      {
         chatId,
         text: reminder.text,
         dueAt: newDueAt,
         repeat,
-      })
+        ...(reminder.intervalDays
+          ? { intervalDays: reminder.intervalDays }
+          : {}),
+      }
     );
 
     if (newReminderKey !== reminder.key) {
-      await env.CHAT_MEMORY.delete(reminder.key);
+      await deleteReminderRecord(env, reminder.key);
     }
   } catch (error) {
     console.error("Reminder reschedule failed:", error);
@@ -1167,20 +1154,10 @@ if (cancelMatch) {
   return new Response("ok");
 }
       if (userText === "/reminders") {
-  const reminderList = await env.CHAT_MEMORY.list({
-    prefix: `reminder:${userId}:`,
-  });
-
-  const reminders = (
-    await Promise.all(
-      reminderList.keys.map(async ({ name }) => {
-        const reminder = await env.CHAT_MEMORY.get(name, "json");
-        return reminder ? { key: name, ...reminder } : null;
-      })
-    )
-  )
-    .filter((reminder) => reminder && reminder.dueAt > Date.now())
-    .sort((a, b) => a.dueAt - b.dueAt);
+  const reminders = await listUserReminders(
+    env,
+    userId
+  );
 
   const remindersText = reminders.length
     ? `Будущие напоминания:\n\n${reminders
@@ -1600,14 +1577,15 @@ if (duplicateExists) {
   "weekly"
 );
        try {
-  await env.CHAT_MEMORY.put(
+  await saveReminderRecord(
+    env,
     reminderKey,
-    JSON.stringify({
+    {
       chatId,
       text: parsedReminder.text,
       dueAt,
       repeat: "weekly",
-    })
+    }
   );
 } catch (error) {
   console.error("Weekly reminder save failed:", error);
@@ -1725,15 +1703,16 @@ if (
     "interval"
   );
 
-  await env.CHAT_MEMORY.put(
+  await saveReminderRecord(
+    env,
     reminderKey,
-    JSON.stringify({
+    {
       chatId,
       dueAt,
       text: parsedReminder.text,
       repeat: "interval",
       intervalDays,
-    })
+    }
   );
 
   await sendTelegram(
@@ -1857,14 +1836,15 @@ if (duplicateExists) {
 );
 
       try {
-  await env.CHAT_MEMORY.put(
+  await saveReminderRecord(
+    env,
     reminderKey,
-    JSON.stringify({
+    {
       chatId,
       text: reminderText,
       dueAt,
       repeat: reminderRepeat,
-    })
+    }
   );
 } catch (error) {
   console.error("Reminder save failed:", error);
@@ -2055,6 +2035,8 @@ const facts = Array.isArray(savedFacts) ? savedFacts : [];
 
   ctx.waitUntil(
     (async () => {
+      await rebuildReminderIndex(env);
+
       const alreadySent =
         await env.CHAT_MEMORY.get(dailyReminderKey);
 
@@ -2088,105 +2070,143 @@ const facts = Array.isArray(savedFacts) ? savedFacts : [];
 async function processDueReminders(env, telegramApi) {
   if (!env.CHAT_MEMORY) return;
 
-  let cursor;
-
-  do {
-    const page = await env.CHAT_MEMORY.list({
-      prefix: "reminder:",
-      cursor,
-    });
-
-    for (const key of page.keys) {
-      const reminder = await env.CHAT_MEMORY.get(
-        key.name,
-        "json"
-      );
-
-      if (!reminder || reminder.dueAt > Date.now()) {
-        continue;
-      }
-
-      const reminderHash =
-        key.name.split(":").pop() || "";
-      const reminderToken = reminderHash.slice(0, 24);
-      const dueCode = Number(reminder.dueAt).toString(36);
-      const actionKey =
-        `reminder-action:${reminderToken}:${dueCode}`;
-      const reminderUserId = key.name.split(":")[1];
-
-      await env.CHAT_MEMORY.put(
-        actionKey,
-        JSON.stringify({
-          userId: reminderUserId,
-          chatId: reminder.chatId,
-          text: reminder.text,
-          scheduledFor: reminder.dueAt,
-        }),
-        { expirationTtl: 60 * 60 * 24 * 30 }
-      );
-
-      const response = await sendTelegram(
-        telegramApi,
-        reminder.chatId,
-        `🔔 Напоминание\n${reminder.text}`,
-        {
-          reply_markup: {
-            inline_keyboard: [
-              [
-                {
-                  text: "✅ Выполнено",
-                  callback_data:
-                    `done:${reminderToken}:${dueCode}`,
-                },
-              ],
-              [
-                {
-                  text: "⏰ На 15 минут",
-                  callback_data:
-                    `snooze:15:${reminderToken}:${dueCode}`,
-                },
-                {
-                  text: "⏰ На 1 час",
-                  callback_data:
-                    `snooze:60:${reminderToken}:${dueCode}`,
-                },
-              ],
-            ],
-          },
-        }
-      );
-        if (response.ok) {
- if (
-  reminder.repeat === "weekly" ||
-  reminder.repeat === "interval"
-) {
-  const repeatDays =
-    reminder.repeat === "weekly"
-      ? 7
-      : Number(reminder.intervalDays);
-
-  const repeatMs =
-    repeatDays * 24 * 60 * 60 * 1000;
-
-  do {
-    reminder.dueAt += repeatMs;
-  } while (reminder.dueAt <= Date.now());
-
-  await env.CHAT_MEMORY.put(
-    key.name,
-    JSON.stringify(reminder)
+  const now = Date.now();
+  const reminderIndex = await loadReminderIndex(env);
+  const reminderMap = new Map(
+    reminderIndex.map((entry) => [entry.key, entry])
   );
-} else {
-    await env.CHAT_MEMORY.delete(key.name);
-  }
-}
+  const dueEntries = reminderIndex.filter(
+    (entry) => entry.dueAt <= now
+  );
+  let indexChanged = false;
+
+  for (const entry of dueEntries) {
+    const reminder = await env.CHAT_MEMORY.get(
+      entry.key,
+      "json"
+    );
+
+    if (!reminder) {
+      reminderMap.delete(entry.key);
+      indexChanged = true;
+      continue;
     }
 
-    cursor = page.list_complete
-      ? undefined
-      : page.cursor;
-  } while (cursor);
+    const actualDueAt = Number(reminder.dueAt);
+
+    if (!Number.isFinite(actualDueAt)) {
+      await env.CHAT_MEMORY.delete(entry.key);
+      reminderMap.delete(entry.key);
+      indexChanged = true;
+      continue;
+    }
+
+    if (actualDueAt > now) {
+      reminderMap.set(entry.key, {
+        key: entry.key,
+        dueAt: actualDueAt,
+      });
+      indexChanged = true;
+      continue;
+    }
+
+    const reminderHash =
+      entry.key.split(":").pop() || "";
+    const reminderToken = reminderHash.slice(0, 24);
+    const dueCode = actualDueAt.toString(36);
+    const actionKey =
+      `reminder-action:${reminderToken}:${dueCode}`;
+    const reminderUserId = entry.key.split(":")[1];
+
+    await env.CHAT_MEMORY.put(
+      actionKey,
+      JSON.stringify({
+        userId: reminderUserId,
+        chatId: reminder.chatId,
+        text: reminder.text,
+        scheduledFor: actualDueAt,
+      }),
+      { expirationTtl: 60 * 60 * 24 * 30 }
+    );
+
+    const response = await sendTelegram(
+      telegramApi,
+      reminder.chatId,
+      `🔔 Напоминание\n${reminder.text}`,
+      {
+        reply_markup: {
+          inline_keyboard: [
+            [
+              {
+                text: "✅ Выполнено",
+                callback_data:
+                  `done:${reminderToken}:${dueCode}`,
+              },
+            ],
+            [
+              {
+                text: "⏰ На 15 минут",
+                callback_data:
+                  `snooze:15:${reminderToken}:${dueCode}`,
+              },
+              {
+                text: "⏰ На 1 час",
+                callback_data:
+                  `snooze:60:${reminderToken}:${dueCode}`,
+              },
+            ],
+          ],
+        },
+      }
+    );
+
+    if (!response.ok) {
+      console.error(
+        "Reminder delivery failed:",
+        response.status
+      );
+      continue;
+    }
+
+    if (
+      reminder.repeat === "weekly" ||
+      reminder.repeat === "interval"
+    ) {
+      const repeatDays =
+        reminder.repeat === "weekly"
+          ? 7
+          : Number(reminder.intervalDays);
+      const repeatMs =
+        repeatDays * 24 * 60 * 60 * 1000;
+
+      do {
+        reminder.dueAt += repeatMs;
+      } while (reminder.dueAt <= now);
+
+      await env.CHAT_MEMORY.put(
+        entry.key,
+        JSON.stringify(reminder)
+      );
+      reminderMap.set(entry.key, {
+        key: entry.key,
+        dueAt: Number(reminder.dueAt),
+      });
+    } else {
+      await env.CHAT_MEMORY.delete(entry.key);
+      reminderMap.delete(entry.key);
+    }
+
+    indexChanged = true;
+  }
+
+  if (indexChanged) {
+    await saveReminderIndex(
+      env,
+      Array.from(reminderMap.values())
+    );
+  }
 }
+
 function normalizeMemoryFact(value) {
   return String(value || "")
     .trim()
@@ -2350,6 +2370,161 @@ async function sendChatAction(api, chatId) {
     }),
   });
 }
+function normalizeReminderIndex(items) {
+  const remindersByKey = new Map();
+
+  for (const item of Array.isArray(items) ? items : []) {
+    const key = String(item?.key || "");
+    const dueAt = Number(item?.dueAt);
+
+    if (
+      !key.startsWith("reminder:") ||
+      !Number.isFinite(dueAt)
+    ) {
+      continue;
+    }
+
+    remindersByKey.set(key, { key, dueAt });
+  }
+
+  return Array.from(remindersByKey.values()).sort(
+    (a, b) => a.dueAt - b.dueAt
+  );
+}
+
+async function saveReminderIndex(env, items) {
+  const normalizedItems = normalizeReminderIndex(items);
+
+  await env.CHAT_MEMORY.put(
+    REMINDER_INDEX_KEY,
+    JSON.stringify({
+      version: 1,
+      items: normalizedItems,
+      updatedAt: Date.now(),
+    })
+  );
+
+  return normalizedItems;
+}
+
+async function rebuildReminderIndex(env) {
+  const items = [];
+  let cursor;
+
+  do {
+    const page = await env.CHAT_MEMORY.list({
+      prefix: "reminder:",
+      cursor,
+    });
+
+    const pageItems = await Promise.all(
+      page.keys.map(async ({ name }) => {
+        const reminder = await env.CHAT_MEMORY.get(
+          name,
+          "json"
+        );
+        const dueAt = Number(reminder?.dueAt);
+
+        return Number.isFinite(dueAt)
+          ? { key: name, dueAt }
+          : null;
+      })
+    );
+
+    items.push(...pageItems.filter(Boolean));
+    cursor = page.list_complete
+      ? undefined
+      : page.cursor;
+  } while (cursor);
+
+  return saveReminderIndex(env, items);
+}
+
+async function loadReminderIndex(env) {
+  try {
+    const savedIndex = await env.CHAT_MEMORY.get(
+      REMINDER_INDEX_KEY,
+      "json"
+    );
+
+    if (
+      savedIndex?.version === 1 &&
+      Array.isArray(savedIndex.items)
+    ) {
+      return normalizeReminderIndex(savedIndex.items);
+    }
+  } catch (error) {
+    console.error(
+      "Reminder index read failed:",
+      error.message
+    );
+  }
+
+  return rebuildReminderIndex(env);
+}
+
+async function saveReminderRecord(env, key, reminder) {
+  await env.CHAT_MEMORY.put(
+    key,
+    JSON.stringify(reminder)
+  );
+
+  const index = await loadReminderIndex(env);
+  const nextIndex = index.filter(
+    (entry) => entry.key !== key
+  );
+
+  nextIndex.push({
+    key,
+    dueAt: Number(reminder.dueAt),
+  });
+
+  await saveReminderIndex(env, nextIndex);
+}
+
+async function deleteReminderRecord(env, key) {
+  await env.CHAT_MEMORY.delete(key);
+
+  const index = await loadReminderIndex(env);
+  const nextIndex = index.filter(
+    (entry) => entry.key !== key
+  );
+
+  if (nextIndex.length !== index.length) {
+    await saveReminderIndex(env, nextIndex);
+  }
+}
+
+async function listUserReminders(env, userId) {
+  const prefix = `reminder:${userId}:`;
+  const index = await loadReminderIndex(env);
+  const userEntries = index.filter(
+    (entry) =>
+      entry.key.startsWith(prefix) &&
+      entry.dueAt > Date.now()
+  );
+
+  const reminders = await Promise.all(
+    userEntries.map(async (entry) => {
+      const reminder = await env.CHAT_MEMORY.get(
+        entry.key,
+        "json"
+      );
+
+      return reminder
+        ? { key: entry.key, ...reminder }
+        : null;
+    })
+  );
+
+  return reminders
+    .filter(
+      (reminder) =>
+        reminder && Number(reminder.dueAt) > Date.now()
+    )
+    .sort((a, b) => a.dueAt - b.dueAt);
+}
+
 async function createReminderKey(userId, dueAt, text, repeat) {
   const normalizedText = String(text)
     .trim()
@@ -2394,61 +2569,46 @@ async function hasDuplicateReminder(
   const targetDate = new Date(
     Number(dueAt) + 3 * 60 * 60 * 1000
   );
+  const reminders = await listUserReminders(
+    env,
+    userId
+  );
 
-  let cursor;
+  return reminders.some((reminder) => {
+    const savedText = String(reminder.text)
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, " ");
+    const sameRepeat =
+      (reminder.repeat || null) === (repeat || null);
+    let sameSchedule =
+      Number(reminder.dueAt) === Number(dueAt);
 
-  do {
-    const page = await env.CHAT_MEMORY.list({
-      prefix: `reminder:${userId}:`,
-      cursor,
-    });
+    if (
+      repeat === "weekly" &&
+      reminder.repeat === "weekly"
+    ) {
+      const savedDate = new Date(
+        Number(reminder.dueAt) +
+          3 * 60 * 60 * 1000
+      );
 
-    for (const { name } of page.keys) {
-      const reminder = await env.CHAT_MEMORY.get(name, "json");
-
-      if (!reminder) continue;
-
-      const savedText = String(reminder.text)
-        .trim()
-        .toLowerCase()
-        .replace(/\s+/g, " ");
-
-      const sameRepeat =
-        (reminder.repeat || null) === (repeat || null);
-
-      let sameSchedule =
-        Number(reminder.dueAt) === Number(dueAt);
-
-      if (
-        repeat === "weekly" &&
-        reminder.repeat === "weekly"
-      ) {
-        const savedDate = new Date(
-          Number(reminder.dueAt) + 3 * 60 * 60 * 1000
-        );
-
-        sameSchedule =
-          savedDate.getUTCDay() === targetDate.getUTCDay() &&
-          savedDate.getUTCHours() === targetDate.getUTCHours() &&
-          savedDate.getUTCMinutes() === targetDate.getUTCMinutes();
-      }
-
-      if (
-        savedText === normalizedText &&
-        sameRepeat &&
-        sameSchedule
-      ) {
-        return true;
-      }
+      sameSchedule =
+        savedDate.getUTCDay() === targetDate.getUTCDay() &&
+        savedDate.getUTCHours() ===
+          targetDate.getUTCHours() &&
+        savedDate.getUTCMinutes() ===
+          targetDate.getUTCMinutes();
     }
 
-    cursor = page.list_complete
-      ? undefined
-      : page.cursor;
-  } while (cursor);
-
-  return false;
+    return (
+      savedText === normalizedText &&
+      sameRepeat &&
+      sameSchedule
+    );
+  });
 }
+
 async function parseReminderWithAI(openaiKey, userText) {
   const moscowNow = new Intl.DateTimeFormat("ru-RU", {
     timeZone: "Europe/Moscow",
