@@ -1,5 +1,6 @@
 import { transcribeTelegramVoice, sendTelegram, sendChatAction } from "./src/telegram.js";
 import { normalizeMemoryFact, loadFacts, saveFacts, loadMemory, saveMemory } from "./src/memory.js";
+import { createDemoResponse } from "./src/demo.js";
 import {
   processDueReminders,
   rebuildReminderIndex,
@@ -25,6 +26,10 @@ export default {
 
     if (request.method === "GET" && url.pathname === "/") {
       return new Response("Telegram AI Worker is running");
+    }
+
+    if (request.method === "GET" && url.pathname === "/demo") {
+      return createDemoResponse();
     }
 
     if (request.method === "POST" && url.pathname === "/telegram") {
@@ -2051,3 +2056,4 @@ const facts = Array.isArray(savedFacts) ? savedFacts : [];
     }
   },
 };
+

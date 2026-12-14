@@ -5,9 +5,14 @@
 Персональный Telegram-ассистент на Cloudflare Workers. Бот понимает текстовые и голосовые сообщения, хранит контекст и постоянные факты, создаёт напоминания обычными фразами и позволяет управлять ими кнопками.
 
 Рабочий бот: [@Myaiassistant12_bot](https://t.me/Myaiassistant12_bot)  
-Worker: [myaiassistant12-bot.solo032592.workers.dev](https://myaiassistant12-bot.solo032592.workers.dev)
+Публичное демо: [myaiassistant12-bot.solo032592.workers.dev/demo](https://myaiassistant12-bot.solo032592.workers.dev/demo)  
+Worker: [проверка состояния](https://myaiassistant12-bot.solo032592.workers.dev)
 
 > Бот развёрнут как персональный проект: доступ к функциям ограничен владельцем через `ALLOWED_USER_ID`.
+
+## Публичное демо
+
+Маршрут `/demo` показывает адаптивную демонстрационную страницу с реальными сценариями проекта. Она полностью статическая: не обращается к Telegram, OpenAI или KV и не содержит личных данных владельца.
 
 ## Что умеет
 
@@ -64,6 +69,7 @@ worker.js             HTTP webhook, команды и маршрутизация
 src/telegram.js       Telegram API и распознавание голоса
 src/memory.js         Контекст диалога и постоянные факты
 src/reminders.js      Напоминания, повторы и KV-индекс
+src/demo.js           Безопасная публичная демонстрация
 test/                 Автоматические тесты
 wrangler.jsonc        Конфигурация Cloudflare Workers
 ```
@@ -164,3 +170,4 @@ GitHub Actions запускает проверки при каждом push в `
 ## Лицензия
 
 [MIT](LICENSE)
+
