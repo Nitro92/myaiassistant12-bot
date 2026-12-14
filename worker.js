@@ -757,6 +757,54 @@ const actionWord = (count) => {
 
   return new Response("ok");
 }
+const rememberMatch = userText?.match(
+  /^\/remember(?:\s+(.*))?$|^запомни\s*,?\s*:?\s*(.*)$/i
+);
+
+if (rememberMatch) {
+  const fact = String(
+    rememberMatch[1] || rememberMatch[2] || ""
+  )
+    .trim()
+    .replace(/^что\s+/i, "")
+    .trim();
+
+  if (!fact) {
+    await sendTelegram(
+      telegramApi,
+      chatId,
+      "Напиши, что нужно запомнить.\nНапример: Запомни, что моя цель — выйти на уровень B1."
+    );
+    return new Response("ok");
+  }
+
+  const facts = await loadFacts(env, factsKey);
+  const normalizedFact = normalizeMemoryFact(fact);
+  const duplicateExists = facts.some(
+    (savedFact) =>
+      normalizeMemoryFact(savedFact) === normalizedFact
+  );
+
+  if (duplicateExists) {
+    await sendTelegram(
+      telegramApi,
+      chatId,
+      `Этот факт уже есть в памяти ✅\n${fact}`
+    );
+    return new Response("ok");
+  }
+
+  facts.push(fact);
+  await saveFacts(env, factsKey, facts);
+
+  await sendTelegram(
+    telegramApi,
+    chatId,
+    `Запомнил ✅\n${fact}`
+  );
+  return new Response("ok");
+}
+
 const autoMemoryPatterns = [
   /^меня зовут/i,
   /^я живу/i,
@@ -776,61 +824,41 @@ if (
   !userText.startsWith("/") &&
   autoMemoryPatterns.some((pattern) => pattern.test(userText))
 ) {
-  const savedFacts = await env.CHAT_MEMORY.get(factsKey, "json");
-  const facts = Array.isArray(savedFacts) ? savedFacts : [];
+  const facts = await loadFacts(env, factsKey);
+  const normalizedFact = normalizeMemoryFact(userText);
+  const duplicateExists = facts.some(
+    (savedFact) =>
+      normalizeMemoryFact(savedFact) === normalizedFact
+  );
 
-  if (!facts.includes(userText)) {
-    facts.push(userText);
-    await env.CHAT_MEMORY.put(
-      factsKey,
-      JSON.stringify(facts.slice(-50))
-    );
+  if (!duplicateExists) {
+    facts.push(userText.trim());
+    await saveFacts(env, factsKey, facts);
   }
 }
-      if (userText === "/clear") {
-        if (env.CHAT_MEMORY) {
-          await env.CHAT_MEMORY.delete(memoryKey);
-        }
 
-        await sendTelegram(
-          telegramApi,
-          chatId,
-          "Память диалога очищена ✅"
-        );
-        return new Response("ok");
-      }
-if (userText?.startsWith("/remember ")) {
-  const fact = userText.slice("/remember ".length).trim();
-
-  const savedFacts = env.CHAT_MEMORY
-    ? await env.CHAT_MEMORY.get(factsKey, "json")
-    : [];
-
-  const facts = Array.isArray(savedFacts) ? savedFacts : [];
-  facts.push(fact);
-
+if (userText === "/clear") {
   if (env.CHAT_MEMORY) {
-    await env.CHAT_MEMORY.put(
-      factsKey,
-      JSON.stringify(facts.slice(-50))
-    );
+    await env.CHAT_MEMORY.delete(memoryKey);
   }
 
   await sendTelegram(
     telegramApi,
     chatId,
-    `Запомнил ✅\n${fact}`
+    "История текущего диалога очищена ✅\nПостоянные факты сохранены."
   );
   return new Response("ok");
 }
-            if (userText === "/memory") {
-  const savedFacts = env.CHAT_MEMORY
-    ? await env.CHAT_MEMORY.get(factsKey, "json")
-    : [];
 
-  const facts = Array.isArray(savedFacts) ? savedFacts : [];
+if (
+  userText === "/memory" ||
+  /^что ты (?:обо мне )?помнишь[?？]?$/i.test(userText)
+) {
+  const facts = await loadFacts(env, factsKey);
   const memoryText = facts.length
-    ? `Я помню:\n${facts.map((fact, index) => `${index + 1}. ${fact}`).join("\n")}`
+    ? `Постоянная память (${facts.length}):\n\n${facts
+        .map((fact, index) => `${index + 1}. ${fact}`)
+        .join("\n")}`
     : "Постоянная память пока пуста.";
 
   await sendTelegram(
@@ -840,16 +868,28 @@ if (userText?.startsWith("/remember ")) {
   );
   return new Response("ok");
 }
-if (userText?.startsWith("/forget ")) {
-  const factNumber = Number(
-    userText.slice("/forget ".length).trim()
-  );
 
-  const savedFacts = env.CHAT_MEMORY
-    ? await env.CHAT_MEMORY.get(factsKey, "json")
-    : [];
+const forgetMatch = userText?.match(
+  /^\/forget(?:\s+(.+))?$|^(?:забудь|удали из памяти)(?:\s+(?:факт|запись))?\s*(?:номер|№)?\s*(.*)$/i
+);
 
-  const facts = Array.isArray(savedFacts) ? savedFacts : [];
+if (forgetMatch) {
+  const forgetValue = String(
+    forgetMatch[1] || forgetMatch[2] || ""
+  ).trim().toLowerCase();
+
+  if (["all", "всё", "все"].includes(forgetValue)) {
+    await env.CHAT_MEMORY.delete(factsKey);
+    await sendTelegram(
+      telegramApi,
+      chatId,
+      "Постоянная память полностью очищена ✅"
+    );
+    return new Response("ok");
+  }
+
+  const factNumber = Number(forgetValue);
+  const facts = await loadFacts(env, factsKey);
   const factIndex = factNumber - 1;
 
   if (
@@ -860,7 +900,7 @@ if (userText?.startsWith("/forget ")) {
     await sendTelegram(
       telegramApi,
       chatId,
-      "Укажите номер факта из команды /memory.\nНапример: /forget 3"
+      "Укажи номер факта из команды /memory.\nНапример: /forget 3\nДля полной очистки: /forget all"
     );
     return new Response("ok");
   }
@@ -868,10 +908,7 @@ if (userText?.startsWith("/forget ")) {
   const [deletedFact] = facts.splice(factIndex, 1);
 
   if (facts.length) {
-    await env.CHAT_MEMORY.put(
-      factsKey,
-      JSON.stringify(facts)
-    );
+    await saveFacts(env, factsKey, facts);
   } else {
     await env.CHAT_MEMORY.delete(factsKey);
   }
@@ -883,18 +920,7 @@ if (userText?.startsWith("/forget ")) {
   );
   return new Response("ok");
 }
-      if (userText === "/forget") {
-  if (env.CHAT_MEMORY) {
-    await env.CHAT_MEMORY.delete(factsKey);
-  }
 
-  await sendTelegram(
-    telegramApi,
-    chatId,
-    "Постоянная память очищена ✅"
-  );
-  return new Response("ok");
-}
   const cancelMatch = userText?.match(
   /^\/(?:cancel|delete)(?:\s+(.+))?$|^(?:отмени|удали)\s+(?:напоминание|пункт)?\s*(?:номер|№)?\s*(.+)$/i
 );
@@ -1883,7 +1909,7 @@ if (duplicateExists) {
       "/remember текст — сохранить факт",
       "/memory — показать сохранённые факты",
       "/forget N — удалить факт по номеру",
-      "/forget — удалить все факты",
+      "/forget all — удалить все факты",
       "/remind YYYY-MM-DD HH:MM текст — создать напоминание",
       "/reminders — показать будущие напоминания",
       "/completed — история выполненных задач",
@@ -1981,7 +2007,11 @@ const facts = Array.isArray(savedFacts) ? savedFacts : [];
           "Не удалось получить ответ.";
 
         await saveMemory(env, memoryKey, [
-          ...conversation,
+          ...history,
+          {
+            role: "user",
+            content: userText,
+          },
           {
             role: "assistant",
             content: answer,
@@ -2157,6 +2187,58 @@ async function processDueReminders(env, telegramApi) {
       : page.cursor;
   } while (cursor);
 }
+function normalizeMemoryFact(value) {
+  return String(value || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .replace(/[.!?]+$/g, "");
+}
+
+async function loadFacts(env, factsKey) {
+  if (!env.CHAT_MEMORY) return [];
+
+  try {
+    const savedFacts = await env.CHAT_MEMORY.get(
+      factsKey,
+      "json"
+    );
+    return Array.isArray(savedFacts)
+      ? savedFacts.filter(
+          (fact) =>
+            typeof fact === "string" && fact.trim()
+        )
+      : [];
+  } catch (error) {
+    console.log("Facts read error:", error.message);
+    return [];
+  }
+}
+
+async function saveFacts(env, factsKey, facts) {
+  if (!env.CHAT_MEMORY) return;
+
+  const uniqueFacts = [];
+  const seenFacts = new Set();
+
+  for (const fact of facts) {
+    const cleanFact = String(fact || "").trim();
+    const normalizedFact = normalizeMemoryFact(cleanFact);
+
+    if (!cleanFact || seenFacts.has(normalizedFact)) {
+      continue;
+    }
+
+    seenFacts.add(normalizedFact);
+    uniqueFacts.push(cleanFact);
+  }
+
+  await env.CHAT_MEMORY.put(
+    factsKey,
+    JSON.stringify(uniqueFacts.slice(-100))
+  );
+}
+
 async function loadMemory(env, memoryKey) {
   if (!env.CHAT_MEMORY) return [];
 
