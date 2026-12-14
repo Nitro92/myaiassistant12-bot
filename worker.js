@@ -1187,6 +1187,106 @@ const repeatText =
 
   return new Response("ok");
 }
+      if (userText === "/completed") {
+        const completedTasks = [];
+        let completedCursor;
+
+        do {
+          const completedPage = await env.CHAT_MEMORY.list({
+            prefix: `completed:${userId}:`,
+            cursor: completedCursor,
+          });
+
+          const pageTasks = await Promise.all(
+            completedPage.keys.map(async ({ name }) => {
+              const task = await env.CHAT_MEMORY.get(name, "json");
+              return task ? { key: name, ...task } : null;
+            })
+          );
+
+          completedTasks.push(
+            ...pageTasks.filter(
+              (task) =>
+                task &&
+                Number.isFinite(Number(task.completedAt))
+            )
+          );
+
+          completedCursor = completedPage.list_complete
+            ? undefined
+            : completedPage.cursor;
+        } while (completedCursor);
+
+        completedTasks.sort(
+          (a, b) => Number(b.completedAt) - Number(a.completedAt)
+        );
+
+        const now = Date.now();
+        const moscowOffsetMs = 3 * 60 * 60 * 1000;
+        const moscowNow = new Date(now + moscowOffsetMs);
+        const todayStart =
+          Date.UTC(
+            moscowNow.getUTCFullYear(),
+            moscowNow.getUTCMonth(),
+            moscowNow.getUTCDate()
+          ) - moscowOffsetMs;
+        const weekStart =
+          todayStart - 6 * 24 * 60 * 60 * 1000;
+
+        const completedToday = completedTasks.filter(
+          (task) => Number(task.completedAt) >= todayStart
+        ).length;
+        const completedThisWeek = completedTasks.filter(
+          (task) => Number(task.completedAt) >= weekStart
+        ).length;
+
+        const recentTasks = completedTasks.slice(0, 10);
+        const recentText = recentTasks.length
+          ? recentTasks
+              .map((task, index) => {
+                const completedDate = new Date(
+                  Number(task.completedAt)
+                ).toLocaleString("ru-RU", {
+                  timeZone: "Europe/Moscow",
+                  day: "2-digit",
+                  month: "2-digit",
+                  year: "numeric",
+                  hour: "2-digit",
+                  minute: "2-digit",
+                  hour12: false,
+                });
+                const taskText = String(
+                  task.text || "Без названия"
+                )
+                  .replace(/\s+/g, " ")
+                  .trim()
+                  .slice(0, 180);
+
+                return `${index + 1}. ${completedDate}\n${taskText}`;
+              })
+              .join("\n\n")
+          : "Выполненных задач пока нет.";
+
+        const completedText = [
+          "✅ Выполненные задачи",
+          "",
+          `Сегодня: ${completedToday}`,
+          `За последние 7 дней: ${completedThisWeek}`,
+          "",
+          "Последние выполнения:",
+          "",
+          recentText,
+        ].join("\n");
+
+        await sendTelegram(
+          telegramApi,
+          chatId,
+          completedText
+        );
+
+        return new Response("ok");
+      }
+
 let reminderInput = userText;
 let reminderRepeat = null;
       const pendingReminderKey = `pending-reminder:${userId}`;
@@ -1786,6 +1886,7 @@ if (duplicateExists) {
       "/forget — удалить все факты",
       "/remind YYYY-MM-DD HH:MM текст — создать напоминание",
       "/reminders — показать будущие напоминания",
+      "/completed — история выполненных задач",
       "/cancel N — отменить напоминание",
       "/reschedule N YYYY-MM-DD HH:MM — перенести напоминание",
       "",
