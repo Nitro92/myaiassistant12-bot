@@ -2,10 +2,15 @@
   "name": "myaiassistant12-bot",
   "version": "1.0.0",
   "private": true,
+  "type": "module",
   "scripts": {
+    "check": "node --check worker.js && node --check src/telegram.js && node --check src/memory.js && node --check src/reminders.js",
+    "test": "node --test",
+    "ci": "npm run check && npm test",
     "deploy": "wrangler deploy"
   },
   "devDependencies": {
     "wrangler": "^4.0.0"
   }
 }
+

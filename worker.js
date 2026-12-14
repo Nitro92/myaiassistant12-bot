@@ -27,33 +27,6 @@ export default {
       return new Response("Telegram AI Worker is running");
     }
 
-    if (request.method === "GET" && url.pathname === "/setup") {
-      return new Response("Not found", { status: 404 });
-      const webhookData = {
-        url: `${url.origin}/telegram`,
-        drop_pending_updates: true,
-      };
-
-      if (env.WEBHOOK_SECRET) {
-        webhookData.secret_token = env.WEBHOOK_SECRET;
-      }
-
-      const setup = await (
-        await fetch(`${telegramApi}/setWebhook`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(webhookData),
-        })
-      ).json();
-
-      const bot = await (await fetch(`${telegramApi}/getMe`)).json();
-      const webhook = await (
-        await fetch(`${telegramApi}/getWebhookInfo`)
-      ).json();
-
-      return Response.json({ setup, bot, webhook });
-    }
-
     if (request.method === "POST" && url.pathname === "/telegram") {
       if (
         env.WEBHOOK_SECRET &&
