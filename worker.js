@@ -188,6 +188,127 @@ if (Number.isInteger(updateId)) {
         return new Response("ok");
       }
 
+      if (callbackQuery?.data?.startsWith("snooze:")) {
+        const callbackUserId = callbackQuery.from?.id;
+        const callbackChatId = callbackQuery.message?.chat?.id;
+        const callbackMessageId = callbackQuery.message?.message_id;
+        const callbackDataMatch = callbackQuery.data.match(
+          /^snooze:(15|60):([a-f0-9]{24}):([a-z0-9]+)$/
+        );
+        const allowedUserId = env.ALLOWED_USER_ID?.trim();
+
+        const answerCallback = async (text) => {
+          await fetch(`${telegramApi}/answerCallbackQuery`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              callback_query_id: callbackQuery.id,
+              text,
+            }),
+          });
+        };
+
+        if (
+          !callbackUserId ||
+          !callbackChatId ||
+          !callbackMessageId
+        ) {
+          await answerCallback("Не удалось обработать нажатие.");
+          return new Response("ok");
+        }
+
+        if (
+          allowedUserId &&
+          String(callbackUserId) !== allowedUserId
+        ) {
+          await answerCallback("Доступ запрещён.");
+          return new Response("ok");
+        }
+
+        if (!callbackDataMatch) {
+          await answerCallback("Некорректная кнопка.");
+          return new Response("ok");
+        }
+
+        const snoozeMinutes = Number(callbackDataMatch[1]);
+        const reminderToken = callbackDataMatch[2];
+        const dueCode = callbackDataMatch[3];
+        const scheduledFor = parseInt(dueCode, 36);
+
+        if (!Number.isSafeInteger(scheduledFor)) {
+          await answerCallback("Некорректная дата напоминания.");
+          return new Response("ok");
+        }
+
+        const actionKey =
+          `reminder-action:${reminderToken}:${dueCode}`;
+        const action = await env.CHAT_MEMORY.get(
+          actionKey,
+          "json"
+        );
+
+        if (
+          !action ||
+          String(action.userId) !== String(callbackUserId) ||
+          String(action.chatId) !== String(callbackChatId)
+        ) {
+          await answerCallback("Кнопка устарела.");
+          return new Response("ok");
+        }
+
+        const snoozedUntil =
+          Date.now() + snoozeMinutes * 60 * 1000;
+        const snoozedReminderKey = await createReminderKey(
+          callbackUserId,
+          snoozedUntil,
+          action.text,
+          "none"
+        );
+
+        await env.CHAT_MEMORY.put(
+          snoozedReminderKey,
+          JSON.stringify({
+            chatId: callbackChatId,
+            dueAt: snoozedUntil,
+            text: action.text,
+            repeat: "none",
+          })
+        );
+
+        const snoozedTime = new Intl.DateTimeFormat(
+          "ru-RU",
+          {
+            timeZone: "Europe/Moscow",
+            day: "2-digit",
+            month: "2-digit",
+            year: "numeric",
+            hour: "2-digit",
+            minute: "2-digit",
+          }
+        ).format(new Date(snoozedUntil));
+
+        const originalText =
+          callbackQuery.message?.text || "🔔 Напоминание";
+        const snoozedText =
+          `${originalText}\n\n⏰ Отложено до ${snoozedTime}`;
+
+        await fetch(`${telegramApi}/editMessageText`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            chat_id: callbackChatId,
+            message_id: callbackMessageId,
+            text: snoozedText,
+            reply_markup: { inline_keyboard: [] },
+          }),
+        });
+
+        await answerCallback(
+          `Отложено на ${snoozeMinutes} минут ⏰`
+        );
+        return new Response("ok");
+      }
+
       const message = update.message;
       const chatId = message?.chat?.id;
       const userId = message?.from?.id;
@@ -1825,7 +1946,10 @@ const facts = Array.isArray(savedFacts) ? savedFacts : [];
   return;
 }
 
-    if (event.cron === "*/5 * * * *") {
+    if (
+      event.cron === "* * * * *" ||
+      event.cron === "*/5 * * * *"
+    ) {
       ctx.waitUntil(processDueReminders(env, telegramApi));
     }
   },
@@ -1882,6 +2006,18 @@ async function processDueReminders(env, telegramApi) {
                   text: "✅ Выполнено",
                   callback_data:
                     `done:${reminderToken}:${dueCode}`,
+                },
+              ],
+              [
+                {
+                  text: "⏰ На 15 минут",
+                  callback_data:
+                    `snooze:15:${reminderToken}:${dueCode}`,
+                },
+                {
+                  text: "⏰ На 1 час",
+                  callback_data:
+                    `snooze:60:${reminderToken}:${dueCode}`,
                 },
               ],
             ],
